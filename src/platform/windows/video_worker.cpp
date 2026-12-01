@@ -1,4 +1,6 @@
 #include "video_worker.h"
+#include "video_worker_capture_status.h"
+#include "src/nvenc/nvenc_av1_compat.h"
 #include "src/pyrowave/backend.h"
 
 #include <algorithm>
@@ -27,6 +29,7 @@
 #include "src/platform/windows/display.h"
 #include "src/platform/windows/misc.h"
 #include "src/platform/windows/virtual_display_backend.h"
+#include "src/platform/windows/vgd_ring_consumers.h"
 #include "src/platform/windows/virtual_display_vgd.h"
 
 using namespace std::literals;
@@ -50,6 +53,7 @@ namespace platf::video_worker {
       capture_ready,
       startup_error,
       capture_reinitializing,
+      capture_status,
     };
 
 #pragma pack(push, 1)
@@ -101,7 +105,7 @@ namespace platf::video_worker {
     std::string g_child_pipe;
     std::uint32_t g_parent_pid {};
     constexpr std::uint32_t kProtocolMagic = 0x4C565750;  // LVWP
-    constexpr std::uint32_t kProtocolVersion = 10;
+    constexpr std::uint32_t kProtocolVersion = 12;
     std::atomic_bool g_capture_reinitializing {false};
     std::atomic<std::uint64_t> g_capture_generation {1};
     std::mutex g_capture_generation_mutex;
@@ -122,6 +126,7 @@ namespace platf::video_worker {
         case message_e::pyrowave_fec_scale: return size == sizeof(pyrowave_fec_scale_t);
         case message_e::capture_ready:
         case message_e::capture_reinitializing: return size == sizeof(generation_t);
+        case message_e::capture_status: return size == sizeof(capture_status_t);
         case message_e::invalidate: return size == sizeof(invalidate_t);
         case message_e::hdr: return size == sizeof(video::hdr_info_raw_t);
         case message_e::touch: return size == sizeof(input::touch_port_t);
@@ -725,6 +730,7 @@ namespace platf::video_worker {
       auto touch = session_mail->event<input::touch_port_t>(mail::touch_port);
       auto chroma = session_mail->event<bool>(mail::chroma_downgrade);
       std::uint64_t admitted_generation = 0;
+      std::uint64_t sent_capture_sequence = 0;
       // R15 egress-cycle telemetry: whether this thread spends its time
       // waiting for the encoder (queue-wait) or for the parent to drain the
       // pipe (pipe-write). One line per 30 s.
@@ -732,6 +738,16 @@ namespace platf::video_worker {
       std::uint64_t egress_queue_wait_ns = 0, egress_write_ns = 0, egress_write_max_ns = 0;
       std::uint32_t egress_packets = 0;
       while (!shutdown->peek()) {
+        // display() records the actual winner in this child, including WGC
+        // fallback. Relay changes independently of frames: startup/rebuild
+        // may not have produced a packet yet. Do not refresh the UI age on
+        // every frame when the source has not changed.
+        const auto capture_note = vgd_transition::last_capture_note();
+        if (auto status = capture_status_update(capture_note, sent_capture_sequence)) {
+          std::lock_guard lock(write_mutex);
+          if (!send(pipe, message_e::capture_status, &*status, sizeof(*status), kChildPacketSendTimeoutMs)) break;
+          sent_capture_sequence = capture_note.sequence;
+        }
         bool capture_reinitialized = false;
         generation_t reinitialized_generation {};
         {
@@ -892,6 +908,8 @@ namespace platf::video_worker {
     start_t start {};
     start.magic = kProtocolMagic;
     start.protocol_version = kProtocolVersion;
+    config.nvenc_av1_d3d11 = nvenc::av1_compatibility_state().use_d3d11(
+      config.videoFormat, config.nvenc_av1_d3d11);
     start.config = config;
     // RTSP already validated this profile against the parent's cached probe.
     // Serialize that certificate into IPC so the child can accept startup
@@ -917,6 +935,9 @@ namespace platf::video_worker {
       BOOST_LOG(error) << "Video worker: parent has no validated encoder snapshot; using in-process pipeline.";
       return false;
     }
+    // Declared before child_owner so the ring is released only after the
+    // worker that consumed it has been terminated and reaped.
+    ring_consumers::ring_lease_t ring_lease;
     if (direct_vgd && bounded_retry_active) {
       // The first isolated worker already failed after the parent had admitted
       // a direct ring. Repeating the identical direct start in a fresh child
@@ -937,12 +958,39 @@ namespace platf::video_worker {
                                 "starting isolated WGC safe-capture instead.";
           start.safe_capture = 1;
         } else {
-          start.direct_vgd = 1;
-          start.vgd_session_id = target->session_id;
-          start.vgd_ring_slots = target->ring_slots;
-          start.vgd_transport_flags = target->transport_flags;
-          start.vgd_generation = target->generation;
-          std::copy(display_name.begin(), display_name.end(), std::begin(start.vgd_display_name));
+          // The frame ring has a single consumer. A client joining a running
+          // app on the same virtual display must not open it, or the two
+          // workers split the frames. A retiring holder is waited for briefly,
+          // and a reconnect of the holder's own client takes the ring over.
+          const auto client_uuid = mail->event<std::string>(mail::video_client_uuid)->view(0ms);
+          const std::string client_id = client_uuid ? *client_uuid : std::string {};
+          const auto retiring = [shutdown] {
+            return shutdown->peek();
+          };
+          const auto wait_started = std::chrono::steady_clock::now();
+          auto claim = ring_consumers::global().try_acquire(target->session_id, retiring, 0ms, client_id);
+          while (claim.decision == ring_consumers::decision_e::wait_for_release && !shutdown->peek()) {
+            std::this_thread::sleep_for(ring_consumers::release_poll_interval);
+            const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - wait_started);
+            claim = ring_consumers::global().try_acquire(target->session_id, retiring, waited, client_id);
+          }
+          if (shutdown->peek()) {
+            // The session ended while it waited; nothing will consume video.
+            return true;
+          }
+          ring_lease = std::move(claim.lease);
+          if (!ring_lease) {
+            BOOST_LOG(info) << "Video worker: LuminalVGD ring of session 0x" << std::hex << target->session_id << std::dec
+                            << " is already consumed by another live session; starting isolated WGC safe-capture.";
+            start.safe_capture = 1;
+          } else {
+            start.direct_vgd = 1;
+            start.vgd_session_id = target->session_id;
+            start.vgd_ring_slots = target->ring_slots;
+            start.vgd_transport_flags = target->transport_flags;
+            start.vgd_generation = target->generation;
+            std::copy(display_name.begin(), display_name.end(), std::begin(start.vgd_display_name));
+          }
         }
       }
     }
@@ -972,9 +1020,17 @@ namespace platf::video_worker {
     }
     child_t &child = *child_owner;
     if (!send(child.pipe, message_e::start, &start, sizeof(start))) {
-      BOOST_LOG(error) << "Video worker: failed to send startup state; using in-process pipeline.";
       ::TerminateProcess(child.process, 0xE005);
       (void) ::WaitForSingleObject(child.process, 1000);
+      if (direct_vgd) {
+        // The in-process pipeline would open the LuminalVGD ring in this
+        // process without a lease, taking frames from whichever session owns
+        // it. End the session as the establish_child failure does.
+        BOOST_LOG(error) << "Video worker: failed to send startup state; ending the direct-VGD session.";
+        shutdown->raise(true);
+        return true;
+      }
+      BOOST_LOG(error) << "Video worker: failed to send startup state; using in-process pipeline.";
       return false;
     }
 
@@ -985,7 +1041,21 @@ namespace platf::video_worker {
     header_t ready_header {};
     std::vector<std::uint8_t> ready_payload;
     bool startup_reinitializing = false;
+    const auto publish_capture_status = [](const std::vector<std::uint8_t> &body) {
+      const auto note = decode_capture_status(body);
+      if (!note) {
+        BOOST_LOG(error) << "Video worker: rejected invalid capture-backend status.";
+        return false;
+      }
+      vgd_transition::note_capture_backend(note->kind.c_str(), note->display);
+      BOOST_LOG(info) << "Video worker: active capture backend: " << note->kind
+                      << " on " << note->display;
+      return true;
+    };
     const auto publish_sideband = [&](message_e type, const std::vector<std::uint8_t> &body) {
+      if (type == message_e::capture_status) {
+        return publish_capture_status(body);
+      }
       if (type == message_e::hdr && body.size() == sizeof(video::hdr_info_raw_t)) {
         video::hdr_info_raw_t value {false};
         std::memcpy(&value, body.data(), sizeof(value));
@@ -1112,6 +1182,9 @@ namespace platf::video_worker {
         BOOST_LOG(warning) << "Video worker: display health is good; keeping the client session alive for one bounded isolated-worker retry.";
         bounded_retry_active = true;
         const auto reset_retry = util::fail_guard([&] { bounded_retry_active = false; });
+        // The failed worker is reaped and the retry runs in safe-capture, so
+        // the ring must not stay held away from the next session.
+        ring_lease.reset();
         return platf::video_worker::capture(std::move(mail), config, channel_data);
       }
       if (direct_vgd) {
@@ -1240,6 +1313,8 @@ namespace platf::video_worker {
               BOOST_LOG(info) << "Video worker: bootstrap packet preceded a capture reinitialization; retaining the bounded rebuild window until the replacement packet.";
             }
           }
+        } else if (header.type == message_e::capture_status) {
+          if (!publish_capture_status(body)) break;
         } else if (header.type == message_e::hdr && body.size() == sizeof(video::hdr_info_raw_t)) {
           video::hdr_info_raw_t value {false};
           std::memcpy(&value, body.data(), sizeof(value));
