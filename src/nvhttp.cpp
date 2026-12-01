@@ -60,6 +60,7 @@
 #include "process.h"
 #include "rtsp.h"
 #include "serial_executor.h"
+#include "server_metadata.h"
 #include "stream.h"
 #include "system_tray.h"
 #include "update.h"
@@ -915,15 +916,28 @@ namespace nvhttp {
     std::vector<named_cert_t> named_devices;
   };
 
-  // uniqueID, session
+  /**
+   * @brief Identifies one pending pairing exchange.
+   * @details Moonlight on Android and iOS sends the same uniqueid from every device, so the
+   *          uniqueid alone cannot tell two devices apart. An exchange belongs to a uniqueid
+   *          together with the address of the peer that started it.
+   */
+  struct pairing_key_t {
+    std::string unique_id;
+    std::string address;
+
+    auto operator<=>(const pairing_key_t &) const = default;
+  };
+
+  // (uniqueID, peer address), session
   //
   // Mutated from three threads: the HTTPS and HTTP nvhttp server threads
   // (both expose /pair on their own io_context) and the confighttp thread
   // (nvhttp::pin() when the user submits the PIN form). Every access must
-  // hold map_id_sess_mutex — concurrent emplace/erase/rehash against a
-  // lookup corrupts the heap.
+  // hold map_id_sess_mutex — concurrent emplace/erase against a lookup
+  // corrupts the heap.
   std::mutex map_id_sess_mutex;
-  std::unordered_map<std::string, pair_session_t> map_id_sess;
+  std::map<pairing_key_t, pair_session_t> map_id_sess;
 
   struct pairing_outcome_t {
     pairing_request_t request;
@@ -935,6 +949,9 @@ namespace nvhttp {
   constexpr auto kPairingSessionTtl = std::chrono::minutes(5);
   constexpr auto kPairingOutcomeTtl = std::chrono::minutes(5);
   constexpr std::size_t kMaxPendingPairings = 32;
+  // One peer address may hold at most this many pending exchanges, so a single
+  // peer cannot take up every slot of kMaxPendingPairings.
+  constexpr std::size_t kMaxPendingPairingsPerPeer = 2;
   constexpr std::size_t kMaxPairingOutcomes = 64;
 
   // Guards client_root, which is reached from the HTTPS and HTTP io threads
@@ -1964,7 +1981,7 @@ namespace nvhttp {
   }  // namespace
 
   void remove_session(const pair_session_t &sess) {
-    map_id_sess.erase(sess.client.uniqueID);
+    map_id_sess.erase(pairing_key_t {sess.client.uniqueID, sess.client_address});
   }
 
   void fail_pair(pair_session_t &sess, pt::ptree &tree, const std::string status_msg) {
@@ -2206,6 +2223,7 @@ namespace nvhttp {
     const auto uniqID = get_arg(args, "uniqueid");
     const auto incoming_peer = request->remote_endpoint();
     const auto incoming_address = net::addr_to_normalized_string(incoming_peer.address());
+    const pairing_key_t pending_key {uniqID, incoming_address};
     std::vector<pair_response_t> expired_responses;
     auto expired_response_guard = util::fail_guard([&]() {
       // This guard was created before sess_lock, so every response write runs
@@ -2239,7 +2257,7 @@ namespace nvhttp {
       if (it->second == "getservercert"sv) {
         const auto client_cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
         const auto salt = get_arg(args, "salt");
-        auto sess_it = map_id_sess.find(uniqID);
+        auto sess_it = map_id_sess.find(pending_key);
 
         if (sess_it != map_id_sess.end() && sess_it->second.last_phase != PAIR_PHASE::NONE) {
           // A retransmission of the same phase-one request is safe to answer
@@ -2275,13 +2293,23 @@ namespace nvhttp {
             return;
           }
 
+          const auto peer_pending = static_cast<std::size_t>(std::ranges::count_if(map_id_sess, [&](const auto &entry) {
+            return entry.second.client_address == incoming_address;
+          }));
+          if (peer_pending >= kMaxPendingPairingsPerPeer) {
+            tree.put("root.paired", 0);
+            tree.put("root.<xmlattr>.status_code", 503);
+            tree.put("root.<xmlattr>.status_message", "Too many pending pairing requests from this peer");
+            return;
+          }
+
           pair_session_t sess;
           sess.client.uniqueID = uniqID;
           sess.pairing_id = uuid_util::uuid_t::generate().string();
           sess.created_at = now;
           sess.updated_at = now;
           sess.client_address = incoming_address;
-          sess_it = map_id_sess.emplace(uniqID, std::move(sess)).first;
+          sess_it = map_id_sess.emplace(pending_key, std::move(sess)).first;
         } else {
           // Same client retried while still waiting for its PIN. Keep the
           // opaque id stable, retire the abandoned held response, and refresh
@@ -2335,18 +2363,13 @@ namespace nvhttp {
       }
     }
 
-    auto sess_it = map_id_sess.find(uniqID);
+    // Only the peer that started an exchange can find it again: another
+    // peer with the same uniqueid has its own exchanges, or none.
+    auto sess_it = map_id_sess.find(pending_key);
     if (sess_it == std::end(map_id_sess)) {
       tree.put("root.<xmlattr>.status_code", 400);
       tree.put("root.<xmlattr>.status_message", "Invalid uniqueid");
 
-      return;
-    }
-
-    if (sess_it->second.client_address != incoming_address) {
-      tree.put("root.paired", 0);
-      tree.put("root.<xmlattr>.status_code", 403);
-      tree.put("root.<xmlattr>.status_message", "Pairing request peer mismatch");
       return;
     }
 
@@ -2377,6 +2400,8 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_message", "Invalid pairing request");
     }
   }
+
+  template void pair<SimpleWeb::HTTP>(std::shared_ptr<safe::queue_t<crypto::x509_t>> &add_cert, resp_http_t response, req_http_t request);
 
   std::vector<pairing_request_t> get_pairing_requests() {
     const auto now = std::chrono::steady_clock::now();
@@ -2522,6 +2547,9 @@ namespace nvhttp {
   }
 
   void put_luminalshine_version(pt::ptree &tree) {
+    tree.put("root.ServerIdentity", "LuminalShine");
+    tree.put("root.ServerRel", server_metadata::release);
+    tree.put("root.ServerBuild", server_metadata::build);
     tree.put("root.LuminalShineVersion", PROJECT_VERSION);
   }
 
@@ -2628,10 +2656,8 @@ namespace nvhttp {
     tree.put("root.currentgame", current_appid);
     tree.put("root.state", current_appid > 0 ? "SUNSHINE_SERVER_BUSY" : "SUNSHINE_SERVER_FREE");
 
-    // Only report the LuminalShine release to paired clients over HTTPS.
-    if constexpr (std::is_same_v<SunshineHTTPS, T>) {
-      put_luminalshine_version(tree);
-    }
+    // Public discovery metadata; authentication and GameStream fields stay unchanged.
+    put_luminalshine_version(tree);
 
     std::ostringstream data;
 
@@ -3594,25 +3620,40 @@ namespace nvhttp {
     // non-reaping. /launch, /resume and /cancel share one serial worker, so no new
     // /launch or /resume can slip in between this decision and the stop below; a
     // launch that was already pending can still be admitted by its ANNOUNCE.
+    //
+    // Read the pending launch BEFORE the sessions. The two reads take different
+    // locks, and a joining client moves from one to the other in this order:
+    // ANNOUNCE inserts its session, then its control-stream connect clears the
+    // pending launch. Sessions first could miss a client that completes both
+    // steps between the reads, so the decision would call a live joiner absent
+    // and choose a full cancel. Pending first sees it in at least one of the two.
+    //
+    // That is the only window the decision had. A launch popped while unclaimed
+    // is retired, so its ANNOUNCE gets 410 and it never starts a session: the
+    // expiry timer, a stale-socket ANNOUNCE rejection and every ANNOUNCE run on
+    // the one RTSP thread, so none can pop a launch mid-admission, and /cancel
+    // waits on the admission mutex. The full-scope stop below still acts only on
+    // the launch ids this snapshot observed, as defence in depth: it never
+    // touches a session the decision did not see.
     std::string requester_name;
     const auto requester_uuid = get_client_uuid_from_request(request, &requester_name);
+    const auto pending = rtsp_stream::pending_launch_snapshot();
     const auto tracked = rtsp_stream::session_snapshot_no_reap();
-    const auto pending_uuid = rtsp_stream::pending_launch_client_uuid();
     std::vector<cancel_scope::session_t> scope_sessions;
     scope_sessions.reserve(tracked.size());
     for (const auto &tracked_session : tracked) {
       scope_sessions.push_back({tracked_session.client_uuid, tracked_session.stopping});
     }
     const std::optional<std::string_view> pending_owner_uuid =
-      pending_uuid ? std::optional<std::string_view> {*pending_uuid} : std::nullopt;
+      pending ? std::optional<std::string_view> {pending->client_uuid} : std::nullopt;
     const bool webrtc_active = webrtc_stream::has_active_sessions();
     const auto others = cancel_scope::other_clients(requester_uuid, scope_sessions, pending_owner_uuid, webrtc_active);
     const auto scope = others > 0 ? cancel_scope::scope_e::requester_only : cancel_scope::scope_e::full;
     {
       std::string pending_owner = "none";
-      if (pending_uuid) {
-        const auto pending_cert = get_named_cert_by_uuid(*pending_uuid);
-        pending_owner = std::format("client='{}' uuid={}", pending_cert ? pending_cert->name : std::string {}, stream::session::short_client_id(*pending_uuid));
+      if (pending) {
+        const auto pending_cert = get_named_cert_by_uuid(pending->client_uuid);
+        pending_owner = std::format("client='{}' uuid={}", pending_cert ? pending_cert->name : std::string {}, stream::session::short_client_id(pending->client_uuid));
       }
       BOOST_LOG(info) << std::format(
         "Cancel requested by client='{}' uuid={}; tracked sessions: {}; pending launch owner: {}",
@@ -3658,22 +3699,31 @@ namespace nvhttp {
       return;
     }
 
-    const auto cancelled_pending_launch = rtsp_stream::terminate_sessions();
+    // Stop only what the decision observed: its pending launch (by id) and the
+    // sessions it listed. A client that became visible after the decision keeps
+    // streaming, and the guard below then keeps its app and display alive.
+    const auto cancelled_pending_launch = rtsp_stream::terminate_observed_sessions(pending, tracked, stream::session::stop_reason_e::explicit_cancel);
 #ifdef _WIN32
     platf::video_worker::cancel_prewarm();
 #endif
 
-    // A successor /launch may arrive after terminate_sessions() releases the
-    // old session. Whichever path obtains lifecycle ownership first wins: do
-    // not terminate its app or remove its freshly prepared VGD.
+    // Defence in depth: no client is expected to become visible after the stop
+    // above. /launch, /resume and /cancel are serialized, and a launch popped
+    // while unclaimed is retired, so it cannot start a session afterwards. Should
+    // one appear anyway, whichever path obtains lifecycle ownership first wins:
+    // do not terminate its app or remove its freshly prepared VGD.
+    //
+    // acquire_cleanup() never waits and reports superseded_by_launch while a
+    // launch lease is held. The check below covers the rest: a session that is
+    // tracked but not yet RUNNING (active_sessions counts only RUNNING ones), and
+    // a pending launch.
     auto cleanup_ownership = stream::lifecycle::coordinator().acquire_cleanup(8s);
     if (cleanup_ownership.result != stream::lifecycle::cleanup_acquire_result_e::acquired) {
       BOOST_LOG(info) << "Cancel cleanup superseded by a newer launch; leaving successor state untouched.";
       return;
     }
-    if (stream::session::active_sessions.load(std::memory_order_acquire) != 0 ||
-        rtsp_stream::launch_session_pending()) {
-      BOOST_LOG(info) << "Cancel cleanup observed a successor session after ownership acquisition; skipping destructive cleanup.";
+    if (stream::session::active_sessions.load(std::memory_order_acquire) != 0 || rtsp_stream::session_count_no_reap() != 0 || rtsp_stream::launch_session_pending()) {
+      BOOST_LOG(info) << "Cancel cleanup observed a session or launch that appeared after its decision; skipping destructive cleanup.";
       return;
     }
 
