@@ -358,7 +358,7 @@ Select the virtual controller presented by the Windows VHF driver. Default: `aut
 | `xbox_one` | Xbox One (XInput) |
 | `ds4` | DualShock 4, with touchpad and motion |
 | `dualsense` | DualSense, with touchpad, motion, and adaptive trigger feedback |
-| `switch_pro` | Nintendo Switch Pro |
+| `switch_pro` | Nintendo Switch Pro, with motion |
 | `x360` | Legacy configuration alias for Xbox Series; the new driver does not emulate Xbox 360. |
 
 Example: `gamepad = auto`. See [driver setup](virtual-gamepad-driver.md).

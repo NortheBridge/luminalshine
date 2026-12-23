@@ -256,7 +256,7 @@ namespace platf {
     typedef uint32_t caps_t;
 
     constexpr caps_t pen_touch = 0x01;  // Pen and touch events
-    constexpr caps_t controller_touch = 0x02;  // Controller touch events
+    constexpr caps_t controller_touch = 0x02;  // Controller touch and motion events
   };  // namespace platform_caps
 
   struct gamepad_state_t {
