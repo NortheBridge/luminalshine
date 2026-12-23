@@ -9,7 +9,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $expectedSigner = '@SUNSHINE_VHF_GAMEPAD_SIGNER_THUMBPRINT@'
-$expectedRevision = '7b000a2b060b4daeb0b5c6aa7b77ae1d81857e7a'
+$expectedRevision = '5a3e4d222dd0b87556d4c564eb58b450ab579fb0'
 $hardwareId = 'ROOT\VIBESHINEVIRTUALGAMEPAD'
 $infName = 'VibeshineVhfGamepad.inf'
 
@@ -92,9 +92,9 @@ try {
     if ($expectedSigner -notmatch '^[0-9A-Fa-f]{40}$') { throw 'Driver signer has not been configured.' }
     $manifest = Get-Content -LiteralPath (Join-Path $PackageRoot 'manifest.json') -Raw | ConvertFrom-Json
     if ($manifest.schema_version -ne 1 -or $manifest.source_revision -cne $expectedRevision -or
-        $manifest.driver_ver -cne '10/16/2026,0.1.0.53' -or $manifest.protocol_version -ne 2 -or
+        $manifest.driver_ver -cne '10/29/2026,0.1.0.92' -or $manifest.protocol_version -ne 2 -or
         $manifest.platform -cne 'x64' -or $manifest.signing.channel -cne 'msi-request-signing') {
-        throw 'Expected libvirtualgamepad v0.1.0-beta.9 x64 protocol-2 package.'
+        throw 'Expected libvirtualgamepad v0.1.0-beta.10 x64 protocol-2 package.'
     }
     $payloads = @('driver/VibeshineVhfGamepad.inf', 'driver/VibeshineVhfGamepad.dll',
         'driver/VibeshineVhfGamepad.cat', 'tools/VibeshineVhfGamepadDeviceSetup.exe')
@@ -124,7 +124,7 @@ try {
     }
     $inf = Join-Path $PackageRoot "driver/$infName"
     $targetVersion = Get-ComponentVersion $inf
-    if ($targetVersion -ne [version]'0.1.0.53' -or
+    if ($targetVersion -ne [version]'0.1.0.92' -or
         -not (Select-String -LiteralPath $inf -SimpleMatch -Pattern $hardwareId -Quiet)) {
         throw 'Unexpected driver version or hardware identity.'
     }
