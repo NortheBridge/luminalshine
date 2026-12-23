@@ -127,11 +127,15 @@ namespace {
   }
 
   TEST_F(VhfGamepadPolicyTest, FixedTouchlessProfilesDoNotAdvertiseControllerTouch) {
-    for (const auto setting : {"x360", "xbox_series", "xbox_one", "switch_pro"}) {
+    for (const auto setting : {"x360", "xbox_series", "xbox_one"}) {
       SCOPED_TRACE(setting);
       EXPECT_FALSE(platf::vhf_gamepad::supports_controller_touch(setting, false));
       EXPECT_TRUE(platf::vhf_gamepad::supports_controller_touch(setting, true));
     }
+  }
+
+  TEST_F(VhfGamepadPolicyTest, SwitchProAdvertisesControllerExtensionsForMotion) {
+    EXPECT_TRUE(platf::vhf_gamepad::supports_controller_touch("switch_pro", false));
   }
 
   TEST_F(VhfGamepadPolicyTest, ExplicitPlaystationProfilesAdvertiseControllerTouch) {
