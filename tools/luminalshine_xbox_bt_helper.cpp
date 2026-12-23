@@ -20,15 +20,18 @@
  */
 
 #define WIN32_LEAN_AND_MEAN
-// INITGUID must be defined BEFORE any header that pulls in guiddef.h
-// (Windows.h does). Without it, DEFINE_GUID() below expands to an
+// Include the driver client before INITGUID: its headers include winioctl.h
+// twice, and mingw-w64 defines that header's GUIDs outside an include guard.
+#include <libvirtualgamepad/client.h>
+// <initguid.h> must come BEFORE the headers and DEFINE_GUID() below that
+// need GUID storage. Without it, DEFINE_GUID() expands to an
 // `extern const GUID` declaration and emits no storage — the
 // `.refptr.GUID_DEVINTERFACE_HID_LOCAL` reference at the device-arrival
 // filter registration site then fails to link with "undefined symbol"
 // on the MSYS2 UCRT64 / clang + lld toolchain used by ci-windows.yml.
 // With INITGUID, the same macro lays down the actual `const GUID` =
 // {...} initializer in this TU and the link resolves cleanly.
-#define INITGUID
+#include <initguid.h>
 #include <Windows.h>
 #include <Dbt.h>
 #include <ShlObj.h>
@@ -54,7 +57,6 @@
 #include <thread>
 #include <vector>
 
-#include <libvirtualgamepad/client.h>
 #include <SetupAPI.h>
 #include <cfgmgr32.h>
 #include "xbox_bt_helper_policy.h"
