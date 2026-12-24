@@ -3,10 +3,10 @@ param([Parameter(Mandatory = $true)][string]$OutDir)
 # Fixed producer identity. Update alongside the client submodule and installer.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$tag = 'v0.1.0-beta.9'
-$archiveName = 'libvirtualgamepad-0.1.0-beta.9-windows-x64.zip'
-$expectedHash = '59e89ab90c6e360e3e23bb4717b43339c4ec0050aedc52fe05e4f3ef306d62ee'
-$revision = '7b000a2b060b4daeb0b5c6aa7b77ae1d81857e7a'
+$tag = 'v0.1.0-beta.10'
+$archiveName = 'libvirtualgamepad-0.1.0-beta.10-windows-x64.zip'
+$expectedHash = '650cf8281d95d1fb9388f8117cadeab195727e3dcb4105607df45080b15d312c'
+$revision = '5a3e4d222dd0b87556d4c564eb58b450ab579fb0'
 $payloads = @('driver/VibeshineVhfGamepad.inf', 'driver/VibeshineVhfGamepad.dll',
     'driver/VibeshineVhfGamepad.cat', 'tools/VibeshineVhfGamepadDeviceSetup.exe')
 $layout = @($payloads) + @('manifest.json')
@@ -33,7 +33,7 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory($archive, $staged)
     $manifest = Get-Content -LiteralPath "$staged/manifest.json" -Raw | ConvertFrom-Json
     if ($manifest.schema_version -ne 1 -or $manifest.source_revision -cne $revision -or
-        $manifest.driver_ver -cne '10/16/2026,0.1.0.53' -or $manifest.protocol_version -ne 2 -or
+        $manifest.driver_ver -cne '10/29/2026,0.1.0.92' -or $manifest.protocol_version -ne 2 -or
         $manifest.platform -cne 'x64' -or $manifest.signing.channel -cne 'msi-request-signing') {
         throw 'Pinned archive manifest has unexpected release metadata.'
     }

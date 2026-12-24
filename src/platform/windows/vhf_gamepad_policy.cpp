@@ -82,8 +82,7 @@ namespace platf::vhf_gamepad {
     return composite_dualsense ||
            (configured_gamepad != "x360" &&
             configured_gamepad != "xbox_series" &&
-            configured_gamepad != "xbox_one" &&
-            configured_gamepad != "switch_pro");
+            configured_gamepad != "xbox_one");
   }
 
   lvg::input_state_request make_input_state(

@@ -54,12 +54,14 @@ namespace platf::vhf_gamepad {
   ) noexcept;
 
   /**
-   * @brief Reports whether controller selection can create a touchpad-capable profile.
-   * @details Capabilities are advertised before controller arrival. Automatic modes can still
-   *          select DualShock 4 for a PlayStation client when both selection heuristics are off.
+   * @brief Reports whether controller selection can create a touchpad- or motion-capable profile.
+   * @details Clients gate controller motion on the same feature flag as controller touch, so the
+   *          Switch Pro needs it although it has no touchpad. Capabilities are advertised before
+   *          controller arrival. Automatic modes can still select DualShock 4 for a PlayStation
+   *          client when both selection heuristics are off.
    * @param configured_gamepad The selected gamepad setting.
    * @param composite_dualsense Whether the application forces a composite DualSense.
-   * @return Whether the client should be allowed to send controller touch events.
+   * @return Whether the client should be allowed to send controller touch and motion events.
    */
   [[nodiscard]] bool supports_controller_touch(
     std::string_view configured_gamepad,

@@ -2,10 +2,10 @@
 
 LuminalShine uses Nonary's `libvirtualgamepad` UMDF/VHF driver, as implemented in
 [Vibepollo](https://github.com/Nonary/Vibepollo). The application client is pinned
-to commit `7b000a2b060b4daeb0b5c6aa7b77ae1d81857e7a`, protocol 2. The corresponding
+to commit `5a3e4d222dd0b87556d4c564eb58b450ab579fb0`, protocol 2. The corresponding
 x64 driver release is
-[v0.1.0-beta.9](https://github.com/Nonary/libvirtualgamepad/releases/tag/v0.1.0-beta.9),
-DriverVer `10/16/2026,0.1.0.53`. The driver INF requires x64 Windows 10
+[v0.1.0-beta.10](https://github.com/Nonary/libvirtualgamepad/releases/tag/v0.1.0-beta.10),
+DriverVer `10/29/2026,0.1.0.92`. The driver INF requires x64 Windows 10
 build **19041 (version 2004)** or newer, including Windows 11.
 
 ## Installing on a host
@@ -88,7 +88,7 @@ manifest.json
 
 Acquire the archive from the pinned release and verify its SHA-256 before
 signing:
-`59e89ab90c6e360e3e23bb4717b43339c4ec0050aedc52fe05e4f3ef306d62ee`.
+`650cf8281d95d1fb9388f8117cadeab195727e3dcb4105607df45080b15d312c`.
 Sign **only CAT and setup EXE**, with the same approved identity. Verify catalog
 membership of INF/DLL with Windows SDK `signtool verify /pa /c <catalog> <file>`
 and native Windows installation before publishing. Supply its independently

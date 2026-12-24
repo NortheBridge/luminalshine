@@ -20,15 +20,15 @@ function Get-AuthenticodeSignature {
     foreach ($case in @('valid', 'tampered-inf', 'missing-dll', 'wrong-signer', 'untrusted', 'wrong-protocol')) {
         $root = Join-Path $temp $case
         $null = New-Item -ItemType Directory -Path "$root/driver", "$root/tools"
-        $inf = "[Version]`nDriverVer=10/16/2026,0.1.0.53`n[Models]`nFake=Install,ROOT\VIBESHINEVIRTUALGAMEPAD`n"
+        $inf = "[Version]`nDriverVer=10/29/2026,0.1.0.92`n[Models]`nFake=Install,ROOT\VIBESHINEVIRTUALGAMEPAD`n"
         [IO.File]::WriteAllText("$root/driver/VibeshineVhfGamepad.inf", $inf)
         [IO.File]::WriteAllText("$root/driver/VibeshineVhfGamepad.dll", 'fixture driver')
         [IO.File]::WriteAllText("$root/driver/VibeshineVhfGamepad.cat", 'fixture catalog')
         [IO.File]::WriteAllText("$root/tools/VibeshineVhfGamepadDeviceSetup.exe", 'fixture executable never executed')
         $files = @('driver/VibeshineVhfGamepad.inf','driver/VibeshineVhfGamepad.dll','driver/VibeshineVhfGamepad.cat','tools/VibeshineVhfGamepadDeviceSetup.exe')
         $manifest = @{
-            schema_version = 1; source_revision = '7b000a2b060b4daeb0b5c6aa7b77ae1d81857e7a'
-            driver_ver = '10/16/2026,0.1.0.53'; protocol_version = 2; platform = 'x64'
+            schema_version = 1; source_revision = '5a3e4d222dd0b87556d4c564eb58b450ab579fb0'
+            driver_ver = '10/29/2026,0.1.0.92'; protocol_version = 2; platform = 'x64'
             signing = @{ channel = 'msi-request-signing' }
             files = @($files | ForEach-Object { @{ path = $_; sha256 = (Get-FileHash "$root/$_").Hash } })
         }

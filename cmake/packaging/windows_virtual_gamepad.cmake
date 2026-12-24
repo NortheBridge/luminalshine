@@ -1,6 +1,6 @@
 # libvirtualgamepad releases are unsigned: consume only an explicitly supplied,
 # signed package. Normal development builds can use an already-installed driver.
-set(SUNSHINE_VHF_GAMEPAD_SIGNED_PACKAGE_DIR "" CACHE PATH "Signed libvirtualgamepad v0.1.0-beta.9 package (driver/, tools/, manifest.json)")
+set(SUNSHINE_VHF_GAMEPAD_SIGNED_PACKAGE_DIR "" CACHE PATH "Signed libvirtualgamepad v0.1.0-beta.10 package (driver/, tools/, manifest.json)")
 set(SUNSHINE_VHF_GAMEPAD_SIGNER_THUMBPRINT "" CACHE STRING "Reviewed SHA-1 certificate thumbprint signing both VHF CAT and setup tool")
 set(SUNSHINE_VHF_GAMEPAD_BUNDLED 0)
 if(SUNSHINE_VHF_GAMEPAD_SIGNED_PACKAGE_DIR)
