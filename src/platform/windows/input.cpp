@@ -835,7 +835,7 @@ namespace platf {
   platform_caps::caps_t get_capabilities() {
     platform_caps::caps_t caps = 0;
 
-    // Advertise touch only for profiles that can carry it.
+    // Advertise controller touch and motion only for profiles that can carry either.
     if (vhf_gamepad::supports_controller_touch(config::input.gamepad, false)) {
       caps |= platform_caps::controller_touch;
     }
